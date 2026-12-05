@@ -129,5 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           left=$(python actions.py queued)
-          echo "queued jobs left: $left"
-          if [ "$left" -gt 0 ]; then gh workflow run video-jobs.yml -R "$GITHUB_REPOSITORY"; fi
+          # runs not yet finished, this one included; keep about 3 going in all
+          active=$(gh run list -R "$GITHUB_REPOSITORY" -w video-jobs.yml -L 30 --json status -q '[.[] | select(.status != "completed")] | length')
+          echo "queued jobs left: $left, active runs: $active"
+          if [ "$left" -gt 0 ] && [ "$active" -le 3 ]; then gh workflow run video-jobs.yml -R "$GITHUB_REPOSITORY"; fi
