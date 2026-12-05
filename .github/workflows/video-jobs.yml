@@ -1,0 +1,107 @@
+name: Video jobs
+run-name: Video jobs
+
+# Tracks MLB broadcast clips and builds the PRO dashboard's pitch tipping and
+# biomechanics reports (see actions.py). The dashboard queues jobs in
+# pro_tipping_jobs and dispatches this workflow; each run claims queued jobs,
+# tracks only pitches not already saved in R2 (one big job in up to 8 shards,
+# or several small update jobs), then rebuilds each claimed pitcher's reports.
+# Only job numbers pass between jobs; pitcher names are masked in the logs.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 * * *"  # 07:00 UTC: refresh search list, queue updates, run
+    - cron: "0 9 * * *"  # 09:00 UTC: run again
+
+permissions:
+  contents: read
+
+env:
+  DATABASE_URL: ${{ secrets.DASHBOARD_DATABASE_URL }}
+  R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+  R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      jobs: ${{ steps.claim.outputs.jobs }}
+      shards: ${{ steps.claim.outputs.shards }}
+      has_jobs: ${{ steps.claim.outputs.has_jobs }}
+      has_shards: ${{ steps.claim.outputs.has_shards }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Nightly upkeep
+        if: ${{ github.event.schedule == '0 7 * * *' }}
+        run: |
+          python actions.py refresh-pitchers
+          python actions.py queue-updates
+      - id: claim
+        name: Claim jobs
+        env:
+          # scheduled runs may also take league-baseline jobs; dispatched runs only take people's requests and updates
+          MIN_PRIORITY: ${{ github.event_name == 'schedule' && '-1' || '0' }}
+        run: python actions.py claim --min-priority "$MIN_PRIORITY"
+
+  track:
+    needs: claim
+    if: ${{ needs.claim.outputs.has_shards == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.claim.outputs.shards) }}
+    name: track ${{ matrix.job }}.${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/rtmlib
+          key: rtmlib-models-v1
+      - name: Track
+        run: python actions.py shard --job "${{ matrix.job }}" --shard "${{ matrix.shard }}" --shards "${{ matrix.shards }}"
+
+  finish:
+    needs: [claim, track]
+    if: ${{ always() && needs.claim.outputs.has_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.claim.outputs.jobs) }}
+    name: reports ${{ matrix.job }}
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Build reports
+        run: python actions.py finish --job "${{ matrix.job }}"
+      - name: Mark job failed
+        if: ${{ failure() }}
+        run: python actions.py fail --job "${{ matrix.job }}" --message "Report build failed (run ${{ github.run_id }})"
