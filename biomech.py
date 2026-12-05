@@ -26,9 +26,12 @@ TORSO_IN = 20.0
 PLATE_FT = 62.0          # rubber to the catcher's glove, roughly
 PLATE_SCALE = 0.86       # the plate is farther from the camera, so an inch there is fewer pixels
 CURVE_PRE, CURVE_POST = 60, 18   # frames (60 fps) kept before/after foot plant for curves
-BIO_VERSION = 6                  # bump when measure() changes; reports re-measure from saved tracks
+BIO_VERSION = 7                  # bump when measure() changes; reports re-measure from saved tracks
 FP_MERGE = 0.15                  # front/back ankle gap (torso units, ~3 in) under which the front foot is hidden behind the back leg
-HIP_LAG = 2.6                    # frames the hip low point trails a visible foot plant (median, Luzardo/Muñoz/Skenes 2026-12)
+# Foot plant = the whole front foot on the ground. Checked frame by frame (2026-12, 11 pitches, visible and hidden
+# landings): the foot is flat about one frame before the hips stop dropping. The ankle reaching its final spot on
+# screen comes earlier, sometimes with the foot still in the air, because the foot travels away from the camera.
+HIP_LAG = 1.0
 
 # every interval between delivery moments, in seconds
 EVENTS = ('first_move', 'lift_off', 'peak', 'foot_plant', 'release')
@@ -155,12 +158,12 @@ def _measure(kp, sc, throws, ev30, step, fps, catcher_x):
     r_i = lo + int(np.argmax(reach[lo:hi]))
     release = peak_refine(reach, r_i)
 
-    # Hidden landings. From center field the front foot often strides straight
-    # away from the camera and lands behind the back leg; the pose model then
-    # puts the front-ankle point on the back foot, which "stops" it early. When
-    # the two ankles merge right at the detected plant, place foot plant from
-    # the bottom of the hip drop (the hips stop falling once the front leg takes
-    # his weight), less the lag that bottom shows on landings we can see.
+    # Full foot plant. From center field the front foot strides away from the
+    # camera, so on screen it reaches its landing spot while still descending
+    # (or slips behind the back leg, and the pose model parks its ankle point on
+    # the back foot). The whole foot is down when the front leg takes his weight,
+    # which is when the hips stop dropping: foot plant is one frame before the
+    # bottom of the hip drop, never before the ankle reaches its spot.
     bn = smooth(kp[:, B_AN].astype(float), 3)
     gap = np.linalg.norm(an - bn, axis=1) / ts
     merge = float(np.min(gap[fp_i:min(T, fp_i + 4)]))
@@ -169,9 +172,8 @@ def _measure(kp, sc, throws, ev30, step, fps, catcher_x):
     hb_i = h0 + int(np.argmax(hy[h0:h1]))
     hip_bottom = peak_refine(hy, hb_i)
     fp_seen = foot_plant
-    hidden = merge < FP_MERGE
-    if hidden:
-        foot_plant = min(max(foot_plant, hip_bottom - HIP_LAG), release - 0.06 * fps)
+    hidden = merge < FP_MERGE   # kept as a diagnostic: the rule below is the same either way
+    foot_plant = min(max(foot_plant, hip_bottom - HIP_LAG), release - 0.06 * fps)
 
     # front foot leaves the ground: find where the foot last sat still before
     # the leg lift (after any windup rocker step), then when it rose off it
