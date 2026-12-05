@@ -7,6 +7,8 @@
     python actions.py enqueue --pitcher NAME [--priority 10]
     python actions.py queue-updates              -> queue every reported pitcher with new home games
     python actions.py seed-baseline --n 100      -> queue league-baseline pitchers
+    python actions.py queue-league               -> queue every eligible pitcher without a current report (full pass)
+    python actions.py queued                     -> count of queued jobs a dispatched run would take
     python actions.py refresh-pitchers           -> rebuild the dashboard's pitcher search list
     python actions.py seed-store --pitcher NAME --cache DIR   -> save an existing local cache to R2
 
@@ -188,6 +190,27 @@ def set_status(conn, job_id: int, status: str, message: str):
                     (status, message[:500], job_id))
 
 
+def queued(conn):
+    with conn.cursor() as cur:
+        cur.execute("select count(*) from pro_tipping_jobs where status='queued' and priority >= 0")
+        print(cur.fetchone()[0])
+
+
+def queue_league(conn):
+    """Queue every pitcher on the search list who has no current biomechanics
+    report (full 600-pitch sample), and lift old league-baseline jobs to match."""
+    with conn.cursor() as cur:
+        cur.execute("update pro_tipping_jobs set priority=0 where status='queued' and priority < 0")
+        lifted = cur.rowcount
+        cur.execute("""
+          insert into pro_tipping_jobs (pitcher, priority, requested_by)
+          select p.pitcher, 0, 'league' from pro_tipping_pitchers p
+           where not exists (select 1 from pro_biomech_reports r where r.pitcher=p.pitcher and r.model_version=%s)
+           order by p.home_pitches desc
+          on conflict do nothing""", (biomech_report.MODEL_VERSION,))
+        print(f'lifted {lifted} baseline jobs, queued {cur.rowcount} more')
+
+
 def enqueue(conn, pitcher: str, priority: int):
     with conn.cursor() as cur:
         cur.execute("""insert into pro_tipping_jobs (pitcher, priority, requested_by) values (%s, %s, 'manual')
@@ -258,7 +281,7 @@ def seed_baseline(conn, n: int):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=['claim', 'shard', 'finish', 'fail', 'enqueue', 'queue-updates', 'seed-baseline',
-                                    'refresh-pitchers', 'seed-store'])
+                                    'refresh-pitchers', 'seed-store', 'queued', 'queue-league'])
     ap.add_argument('--job', type=int)
     ap.add_argument('--pitcher', default='')
     ap.add_argument('--priority', type=int, default=10)
@@ -285,6 +308,10 @@ def main():
         set_status(conn, a.job, 'failed', a.message)
     elif a.cmd == 'enqueue':
         enqueue(conn, a.pitcher, a.priority)
+    elif a.cmd == 'queued':
+        queued(conn)
+    elif a.cmd == 'queue-league':
+        queue_league(conn)
     elif a.cmd == 'queue-updates':
         queue_updates(conn)
     elif a.cmd == 'seed-baseline':

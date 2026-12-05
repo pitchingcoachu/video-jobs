@@ -105,3 +105,29 @@ jobs:
       - name: Mark job failed
         if: ${{ failure() }}
         run: python actions.py fail --job "${{ matrix.job }}" --message "Report build failed (run ${{ github.run_id }})"
+
+  # Full-league pass: while the repo variable BULK is "on", each run starts the
+  # next one when more jobs are queued (start a few runs to keep a few chains going).
+  chain:
+    needs: [claim, finish]
+    if: ${{ always() && vars.BULK == 'on' && needs.claim.outputs.has_jobs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Start the next run if work is left
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          left=$(python actions.py queued)
+          echo "queued jobs left: $left"
+          if [ "$left" -gt 0 ]; then gh workflow run video-jobs.yml -R "$GITHUB_REPOSITORY"; fi
