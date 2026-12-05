@@ -101,7 +101,13 @@ def claim(conn, min_priority: int):
         job_id, name, priority = row
         mask(name)
         slug = run_pitcher.slugify(name)
-        todo = run_pitcher.plan(conn, name, limit_for(priority), store.rows(slug))
+        try:
+            todo = run_pitcher.plan(conn, name, limit_for(priority), store.rows(slug))
+        except Exception as e:  # noqa: BLE001 - a slow lookup shouldn't sink the whole run
+            print(f'job {job_id}: planning failed ({type(e).__name__}); back in line', flush=True)
+            with conn.cursor() as cur:
+                cur.execute("update pro_tipping_jobs set status='queued', started_at=null, message=null where id=%s", (job_id,))
+            break
         n = 0 if not todo else min(MAX_SHARDS, math.ceil(len(todo) / PITCHES_PER_SHARD))
         if jobs and len(shards) + n > MAX_SHARDS:
             with conn.cursor() as cur:  # doesn't fit in this run: back in line for the next one

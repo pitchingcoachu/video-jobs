@@ -57,18 +57,23 @@ def recent_seasons() -> list[str]:
 
 
 def home_pitches(conn, pitcher: str, seasons=None) -> list[dict]:
-    """MLB regular-season pitches thrown in the pitcher's home park."""
+    """MLB regular-season pitches thrown in the pitcher's home park. Matches
+    on the normalized name first so the per-pitcher index is used (a plain
+    pitcher = name scan takes minutes under load), then on the exact name."""
     q = """
       select pitcher, play_id, game_pk::text, game_date::date::text, season, at_bat_index, event_index,
              balls, strikes, outs, inning, batterside, pitcherthrows, taggedpitchtype, pitcherteam,
              relheight, relside, extension, relspeed
         from pro_pitch_events
-       where sport_id=1 and pitcher=%s and season = any(%s) and home_team=pitcherteam
-         and play_id is not null and coalesce(game_type,'R')='R'
+       where school_code = 'PRO'
+         and regexp_replace(lower(coalesce(nullif(trim(both from pitcher), ''), '')), '[^a-z0-9]', '', 'g') = %s
+         and pitcher = %s and sport_id = 1 and season = any(%s) and home_team = pitcherteam
+         and play_id is not null and coalesce(game_type, 'R') = 'R'
        order by game_date desc, at_bat_index, event_index
     """
+    norm = re.sub(r'[^a-z0-9]', '', pitcher.strip().lower())
     with conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
-        cur.execute(q, (pitcher, list(seasons or recent_seasons())))
+        cur.execute(q, (norm, pitcher, list(seasons or recent_seasons())))
         return cur.fetchall()
 
 
